@@ -39,7 +39,7 @@ jobs:
       # (and its nested actions) must not hold.
       - name: Generate app token
         id: app-token
-        uses: OvertureMaps/workflows/.github/actions/releaser-token@ba612d4c85b179dee7ecbe55be32d670cba9de86 # v1.0.3
+        uses: OvertureMaps/workflows/.github/actions/releaser-token@b7c248ccc5c359f79d425e95207d7ebe0358ed80 # v1.0.4
         with:
           client-id: Iv23liiN80WEARreTV7m # https://github.com/apps/overture-pull-requester
           role-to-assume: ${{ env.PULL_REQUESTER_ROLE_ARN }}
@@ -78,7 +78,7 @@ jobs:
       # `release: published` event downstream.
       - name: Generate app token
         id: app-token
-        uses: OvertureMaps/workflows/.github/actions/releaser-token@ba612d4c85b179dee7ecbe55be32d670cba9de86 # v1.0.3
+        uses: OvertureMaps/workflows/.github/actions/releaser-token@b7c248ccc5c359f79d425e95207d7ebe0358ed80 # v1.0.4
         with:
           client-id: Iv23liiN80WEARreTV7m # https://github.com/apps/overture-pull-requester
           role-to-assume: ${{ env.PULL_REQUESTER_ROLE_ARN }}
