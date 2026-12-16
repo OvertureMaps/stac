@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [6.0.1](https://github.com/OvertureMaps/stac/compare/v6.0.0...v6.0.1) - 2026-12-16
+
+### Fixed
+
+- *(deps)* update serde_json to 1.0.157
+
+### Other
+
+- *(cargo-deps)* bump jsonschema from 0.64.0 to 0.65.0
+- *(cargo-deps)* bump jsonschema from 0.63.1 to 0.64.0 ([#262](https://github.com/OvertureMaps/stac/pull/262))
+- *(cargo-deps)* bump clap
+- *(cargo-deps)* bump the minor-patch group with 6 updates ([#256](https://github.com/OvertureMaps/stac/pull/256))
+- *(cargo-deps)* bump jsonschema from 0.61.2 to 0.63.1 ([#257](https://github.com/OvertureMaps/stac/pull/257))
+- *(cargo-deps)* bump the minor-patch group with 4 updates ([#254](https://github.com/OvertureMaps/stac/pull/254))
+
 ## [6.0.0](https://github.com/OvertureMaps/stac/compare/v5.1.3...v6.0.0) - 2026-11-18
 
 ### Fixed
