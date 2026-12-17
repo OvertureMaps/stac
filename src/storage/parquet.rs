@@ -81,6 +81,7 @@ pub async fn read_fragment(bucket: &Bucket, key: &str) -> Result<FragmentInfo> {
             index: i,
         })?;
     }
+    let bbox = clamp_wgs84_bbox(bbox, key);
 
     let geoparquet_version = geo
         .get("version")
@@ -94,6 +95,24 @@ pub async fn read_fragment(bucket: &Bucket, key: &str) -> Result<FragmentInfo> {
         column_names,
         geoparquet_version,
     })
+}
+
+fn clamp_wgs84_bbox(bbox: [f64; 4], key: &str) -> [f64; 4] {
+    let clamped = [
+        bbox[0].clamp(-180.0, 180.0),
+        bbox[1].clamp(-90.0, 90.0),
+        bbox[2].clamp(-180.0, 180.0),
+        bbox[3].clamp(-90.0, 90.0),
+    ];
+    if clamped != bbox {
+        tracing::warn!(
+            key,
+            original = ?bbox,
+            clamped = ?clamped,
+            "clamped out-of-range WGS84 bbox in parquet metadata"
+        );
+    }
+    clamped
 }
 
 /// Read the public schema version stamped in a release's parquet metadata.
@@ -257,6 +276,14 @@ mod tests {
     use std::sync::Arc;
 
     fn write_parquet(path: &std::path::Path, schema_versions: Option<&str>) {
+        write_parquet_with_bbox(path, [0.0, 0.0, 1.0, 1.0], schema_versions);
+    }
+
+    fn write_parquet_with_bbox(
+        path: &std::path::Path,
+        bbox: [f64; 4],
+        schema_versions: Option<&str>,
+    ) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let schema = Arc::new(Schema::new(vec![Field::new(
             "value",
@@ -265,10 +292,15 @@ mod tests {
         )]));
         let batch = RecordBatch::try_new(schema.clone(), vec![Arc::new(Int64Array::from(vec![1]))])
             .unwrap();
-        let mut metadata = vec![KeyValue::new(
-            "geo".into(),
-            Some(r#"{"version":"1.0.0","columns":{"geometry":{"bbox":[0,0,1,1]}}}"#.into()),
-        )];
+        let geo = serde_json::json!({
+            "version": "1.0.0",
+            "columns": {
+                "geometry": {
+                    "bbox": bbox,
+                }
+            }
+        });
+        let mut metadata = vec![KeyValue::new("geo".into(), Some(geo.to_string()))];
         if let Some(versions) = schema_versions {
             metadata.push(KeyValue::new(
                 "schema_versions".into(),
@@ -431,6 +463,91 @@ mod tests {
         assert!(
             output.contains("2.0.0") && output.contains("2.1.0"),
             "{output}"
+        );
+    }
+
+    #[tokio::test]
+    async fn read_fragment_clamps_out_of_range_wgs84_bbox_and_warns() {
+        use std::io::Write;
+        use std::sync::Mutex;
+
+        #[derive(Clone)]
+        struct Log(Arc<Mutex<Vec<u8>>>);
+        impl Write for Log {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(data);
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let key = "release/2026-12-16.0/theme=base/type=land_cover/part-00000.parquet";
+        write_parquet_with_bbox(
+            &tmp.path().join(key),
+            [-180.000229, -90.5, 180.000015, 90.25],
+            None,
+        );
+
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let writer = Log(output.clone());
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .without_time()
+            .with_writer(move || writer.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let bucket = Bucket::from_url(&format!("file://{}", tmp.path().display())).unwrap();
+        let info = read_fragment(&bucket, key).await.unwrap();
+        assert_eq!(info.bbox, [-180.0, -90.0, 180.0, 90.0]);
+
+        let logs = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        assert!(logs.contains("WARN"), "{logs}");
+        assert!(logs.contains(key), "{logs}");
+        assert!(logs.contains("180.000015"), "{logs}");
+    }
+
+    #[tokio::test]
+    async fn read_fragment_preserves_wgs84_boundary_bbox_without_warning() {
+        use std::io::Write;
+        use std::sync::Mutex;
+
+        #[derive(Clone)]
+        struct Log(Arc<Mutex<Vec<u8>>>);
+        impl Write for Log {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(data);
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let key = "release/2026-12-16.0/theme=base/type=bathymetry/part-00000.parquet";
+        write_parquet_with_bbox(&tmp.path().join(key), [-180.0, -90.0, 180.0, 90.0], None);
+
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let writer = Log(output.clone());
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .without_time()
+            .with_writer(move || writer.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let bucket = Bucket::from_url(&format!("file://{}", tmp.path().display())).unwrap();
+        let info = read_fragment(&bucket, key).await.unwrap();
+        assert_eq!(info.bbox, [-180.0, -90.0, 180.0, 90.0]);
+
+        let logs = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        assert!(
+            logs.is_empty(),
+            "unexpected warning on boundary bbox: {logs}"
         );
     }
 }

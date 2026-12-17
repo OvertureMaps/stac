@@ -10,7 +10,7 @@
 //!      extension schemas, etc.) are skipped by design in all modes.
 //!   3. Overture-specific rules — `schema:version` null (bug #115), required
 //!      `aws`/`azure` assets on items, license enum, PMTiles media type, valid
-//!      bbox.
+//!      WGS84 bbox.
 //!
 //! Public entry points:
 //!   - [`validate_catalog`] — walks a local directory. Used by
@@ -54,7 +54,7 @@ pub struct ValidateOptions {
     /// via crawl, or HEAD for Parquet index links.
     pub check_links: bool,
     /// Apply Overture-specific assertions (schema:version non-null, required
-    /// assets, license enum, PMTiles media type, valid bbox).
+    /// assets, license enum, PMTiles media type, valid WGS84 bbox).
     pub check_overture_rules: bool,
 }
 
@@ -1092,30 +1092,77 @@ fn check_collection(
             }
         }
     }
+
+    if let Some(bboxes) = value
+        .get("extent")
+        .and_then(|e| e.get("spatial"))
+        .and_then(|s| s.get("bbox"))
+        .and_then(|b| b.as_array())
+    {
+        for (idx, entry) in bboxes.iter().enumerate() {
+            if let Some(bbox) = entry.as_array() {
+                check_bbox(location, &format!("extent.spatial.bbox[{idx}]"), bbox, out);
+            } else {
+                push_rule(
+                    out,
+                    location,
+                    &format!("extent.spatial.bbox[{idx}] is not an array"),
+                );
+            }
+        }
+    }
+}
+
+fn check_bbox(location: &str, label: &str, bbox: &[Value], out: &mut Vec<Failure>) {
+    if bbox.len() != 4 {
+        push_rule(
+            out,
+            location,
+            &format!("{label} has {} coords, expected 4", bbox.len()),
+        );
+        return;
+    }
+    let coords: Option<Vec<f64>> = bbox.iter().map(|v| v.as_f64()).collect();
+    match coords {
+        Some(c) => {
+            if c[0] > c[2] {
+                push_rule(out, location, &format!("{label} xmin > xmax"));
+            }
+            if c[1] > c[3] {
+                push_rule(out, location, &format!("{label} ymin > ymax"));
+            }
+            if !(-180.0..=180.0).contains(&c[0]) || !(-180.0..=180.0).contains(&c[2]) {
+                push_rule(
+                    out,
+                    location,
+                    &format!(
+                        "{label} longitude [{}, {}] outside WGS84 [-180, 180]",
+                        c[0], c[2]
+                    ),
+                );
+            }
+            if !(-90.0..=90.0).contains(&c[1]) || !(-90.0..=90.0).contains(&c[3]) {
+                push_rule(
+                    out,
+                    location,
+                    &format!(
+                        "{label} latitude [{}, {}] outside WGS84 [-90, 90]",
+                        c[1], c[3]
+                    ),
+                );
+            }
+        }
+        None => push_rule(
+            out,
+            location,
+            &format!("{label} contains non-numeric coordinate"),
+        ),
+    }
 }
 
 fn check_item(location: &str, value: &Value, out: &mut Vec<Failure>) {
     if let Some(bbox) = value.get("bbox").and_then(|v| v.as_array()) {
-        if bbox.len() != 4 {
-            push_rule(
-                out,
-                location,
-                &format!("bbox has {} coords, expected 4", bbox.len()),
-            );
-        } else {
-            let coords: Option<Vec<f64>> = bbox.iter().map(|v| v.as_f64()).collect();
-            match coords {
-                Some(c) => {
-                    if c[0] > c[2] {
-                        push_rule(out, location, "bbox xmin > xmax");
-                    }
-                    if c[1] > c[3] {
-                        push_rule(out, location, "bbox ymin > ymax");
-                    }
-                }
-                None => push_rule(out, location, "bbox contains non-numeric coordinate"),
-            }
-        }
+        check_bbox(location, "bbox", bbox, out);
     }
 
     let assets = value.get("assets").and_then(|v| v.as_object());

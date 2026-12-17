@@ -378,6 +378,119 @@ async fn bad_bbox_and_bad_license_are_caught() {
     );
 }
 
+#[tokio::test]
+async fn out_of_range_wgs84_bboxes_are_caught() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_root(tmp.path(), vec![]);
+
+    write_json(
+        &tmp.path().join("bad-lon-item.json"),
+        &json!({
+            "type": "Feature",
+            "id": "bad-lon",
+            "stac_version": "1.1.0",
+            "bbox": [-180.000229, -90.0, 180.000015, 90.0],
+            "geometry": {"type": "Point", "coordinates": [0.0, 0.0]},
+            "properties": {"datetime": "2026-12-16T00:00:00Z"},
+            "assets": {
+                "aws": {"href": "https://x", "storage:refs": ["aws"]},
+                "azure": {"href": "https://y", "storage:refs": ["azure"]},
+            },
+            "links": [{"rel": "self", "href": format!("{BASE_URL}bad-lon-item.json"), "type": "application/geo+json"}],
+        }),
+    );
+
+    write_json(
+        &tmp.path().join("bad-lat-item.json"),
+        &json!({
+            "type": "Feature",
+            "id": "bad-lat",
+            "stac_version": "1.1.0",
+            "bbox": [-10.0, -90.1, 10.0, 90.1],
+            "geometry": {"type": "Point", "coordinates": [0.0, 0.0]},
+            "properties": {"datetime": "2026-12-16T00:00:00Z"},
+            "assets": {
+                "aws": {"href": "https://x", "storage:refs": ["aws"]},
+                "azure": {"href": "https://y", "storage:refs": ["azure"]},
+            },
+            "links": [{"rel": "self", "href": format!("{BASE_URL}bad-lat-item.json"), "type": "application/geo+json"}],
+        }),
+    );
+
+    write_json(
+        &tmp.path().join("boundary-item.json"),
+        &json!({
+            "type": "Feature",
+            "id": "boundary-ok",
+            "stac_version": "1.1.0",
+            "bbox": [-180.0, -90.0, 180.0, 90.0],
+            "geometry": {"type": "Point", "coordinates": [0.0, 0.0]},
+            "properties": {"datetime": "2026-12-16T00:00:00Z"},
+            "assets": {
+                "aws": {"href": "https://x", "storage:refs": ["aws"]},
+                "azure": {"href": "https://y", "storage:refs": ["azure"]},
+            },
+            "links": [{"rel": "self", "href": format!("{BASE_URL}boundary-item.json"), "type": "application/geo+json"}],
+        }),
+    );
+
+    write_json(
+        &tmp.path().join("bad-extent-collection.json"),
+        &json!({
+            "type": "Collection",
+            "id": "bad-extent",
+            "description": "bad extent",
+            "stac_version": "1.1.0",
+            "license": "ODbL-1.0",
+            "extent": {
+                "spatial": {
+                    "bbox": [
+                        [-180.0, -90.0, 180.0, 90.0],
+                        [-180.0, -90.0, 180.000015, 90.0]
+                    ]
+                },
+                "temporal": {"interval": [[null, null]]}
+            },
+            "links": [{"rel": "self", "href": format!("{BASE_URL}bad-extent-collection.json"), "type": "application/json"}],
+        }),
+    );
+
+    let report = validate_catalog(tmp.path(), 2, no_schema()).await.unwrap();
+    let overture: Vec<(&str, &str)> = report
+        .failures
+        .iter()
+        .filter(|f| matches!(f.kind, FailureKind::OvertureRule))
+        .map(|f| (f.location.as_str(), f.message.as_str()))
+        .collect();
+
+    assert!(
+        overture
+            .iter()
+            .any(|(loc, msg)| loc.ends_with("bad-lon-item.json") && msg.contains("[-180, 180]")),
+        "{overture:?}"
+    );
+    assert!(
+        overture
+            .iter()
+            .any(|(loc, msg)| loc.ends_with("bad-lat-item.json") && msg.contains("[-90, 90]")),
+        "{overture:?}"
+    );
+    assert!(
+        overture.iter().any(|(loc, msg)| {
+            loc.ends_with("bad-extent-collection.json")
+                && msg.contains("extent.spatial.bbox[1]")
+                && msg.contains("[-180, 180]")
+        }),
+        "{overture:?}"
+    );
+    assert!(
+        !overture
+            .iter()
+            .any(|(loc, _)| loc.ends_with("boundary-item.json")),
+        "boundary item should not fail: {overture:?}"
+    );
+}
+
 /// End-to-end against real Overture prod (CDN). Ignored by default —
 /// network-dependent, hits the CDN. Run explicitly with `cargo test -- --ignored`.
 #[tokio::test]
