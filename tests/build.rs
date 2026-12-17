@@ -74,3 +74,165 @@ async fn build_single_release_debug_mode() {
         "collection column in collections.parquet must have no null values",
     );
 }
+
+#[tokio::test]
+async fn build_single_release_clamps_out_of_range_wgs84_bbox_across_all_outputs() {
+    use arrow_array::{Array, Float64Array, Int64Array, RecordBatch, StructArray};
+    use arrow_schema::{DataType, Field, Schema};
+    use overture_stac::stac::save_sub_catalog;
+    use parquet::arrow::ArrowWriter;
+    use parquet::file::metadata::KeyValue;
+    use parquet::file::properties::WriterProperties;
+    use parquet::file::reader::{FileReader, SerializedFileReader};
+    use serde_json::Value;
+    use std::sync::Arc;
+
+    let data_dir = tempfile::tempdir().unwrap();
+    let out_dir = tempfile::tempdir().unwrap();
+    let release = "2026-12-16.0";
+    let fragment = data_dir.path().join(format!(
+        "release/{release}/theme=base/type=bathymetry/part-00000-test.parquet"
+    ));
+    std::fs::create_dir_all(fragment.parent().unwrap()).unwrap();
+
+    let schema = Arc::new(Schema::new(vec![Field::new(
+        "value",
+        DataType::Int64,
+        false,
+    )]));
+    let batch =
+        RecordBatch::try_new(schema.clone(), vec![Arc::new(Int64Array::from(vec![1]))]).unwrap();
+    let geo = serde_json::json!({
+        "version": "1.0.0",
+        "columns": {
+            "geometry": {
+                "bbox": [-180.000229, -90.5, 180.000015, 90.25],
+            }
+        }
+    });
+    let props = WriterProperties::builder()
+        .set_key_value_metadata(Some(vec![KeyValue::new(
+            "geo".into(),
+            Some(geo.to_string()),
+        )]))
+        .build();
+    let mut writer =
+        ArrowWriter::try_new(File::create(&fragment).unwrap(), schema, Some(props)).unwrap();
+    writer.write(&batch).unwrap();
+    writer.close().unwrap();
+
+    let bucket = Bucket::from_url(&format!("file://{}", data_dir.path().display())).unwrap();
+    let catalog = build_single_release(
+        &bucket,
+        None,
+        release,
+        "2.1.0",
+        "Test Release",
+        false,
+        2,
+        out_dir.path(),
+    )
+    .await
+    .unwrap();
+    let release_dir = out_dir.path().join(release);
+    save_sub_catalog(&catalog, "https://example.com/stac", &release_dir).unwrap();
+
+    let expected_bbox = serde_json::json!([-180.0, -90.0, 180.0, 90.0]);
+
+    // 1. STAC item bbox and geometry.
+    let item: Value = serde_json::from_slice(
+        &std::fs::read(release_dir.join("base/bathymetry/00000/00000.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(item["bbox"], expected_bbox);
+    for pt in item["geometry"]["coordinates"][0].as_array().unwrap() {
+        let lon = pt[0].as_f64().unwrap();
+        let lat = pt[1].as_f64().unwrap();
+        assert!(
+            (-180.0..=180.0).contains(&lon),
+            "item lon out of range: {lon}"
+        );
+        assert!(
+            (-90.0..=90.0).contains(&lat),
+            "item lat out of range: {lat}"
+        );
+    }
+
+    // 2. Collection extent.spatial.bbox.
+    let collection: Value = serde_json::from_slice(
+        &std::fs::read(release_dir.join("base/bathymetry/collection.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        collection["extent"]["spatial"]["bbox"],
+        serde_json::json!([[-180.0, -90.0, 180.0, 90.0]])
+    );
+
+    // 3. manifest.geojson.
+    let manifest: Value =
+        serde_json::from_slice(&std::fs::read(release_dir.join("manifest.geojson")).unwrap())
+            .unwrap();
+    let feature = &manifest["features"][0];
+    assert_eq!(feature["bbox"], expected_bbox);
+    for pt in feature["geometry"]["coordinates"][0].as_array().unwrap() {
+        let lon = pt[0].as_f64().unwrap();
+        let lat = pt[1].as_f64().unwrap();
+        assert!(
+            (-180.0..=180.0).contains(&lon),
+            "manifest lon out of range: {lon}"
+        );
+        assert!(
+            (-90.0..=90.0).contains(&lat),
+            "manifest lat out of range: {lat}"
+        );
+    }
+
+    // 4. collections.parquet (row bbox column and geo footer).
+    let pq_path = release_dir.join("collections.parquet");
+    let pq_reader = SerializedFileReader::new(File::open(&pq_path).unwrap()).unwrap();
+    let pq_geo: Value = pq_reader
+        .metadata()
+        .file_metadata()
+        .key_value_metadata()
+        .unwrap()
+        .iter()
+        .find(|kv| kv.key == "geo")
+        .and_then(|kv| kv.value.as_deref())
+        .map(|s| serde_json::from_str(s).unwrap())
+        .unwrap();
+    let footer_bbox = pq_geo["columns"]["geometry"]["bbox"].as_array().unwrap();
+    assert_eq!(
+        footer_bbox
+            .iter()
+            .map(|v| v.as_f64().unwrap())
+            .collect::<Vec<_>>(),
+        vec![-180.0, -90.0, 180.0, 90.0]
+    );
+
+    let batch = ParquetRecordBatchReaderBuilder::try_new(File::open(&pq_path).unwrap())
+        .unwrap()
+        .build()
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    let bbox_col = batch
+        .column(batch.schema().index_of("bbox").unwrap())
+        .as_any()
+        .downcast_ref::<StructArray>()
+        .unwrap();
+    for (name, expected) in [
+        ("xmin", -180.0),
+        ("ymin", -90.0),
+        ("xmax", 180.0),
+        ("ymax", 90.0),
+    ] {
+        let vals = bbox_col
+            .column_by_name(name)
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Float64Array>()
+            .unwrap();
+        assert_eq!(vals.value(0), expected, "collections.parquet bbox.{name}");
+    }
+}

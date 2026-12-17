@@ -40,7 +40,7 @@ pub struct ValidateArgs {
     json: bool,
 
     /// Skip Overture-specific rules (required `aws`/`azure` assets, license enum,
-    /// PMTiles media type, bbox sanity). Useful when validating an offline
+    /// PMTiles media type, WGS84 bbox sanity). Useful when validating an offline
     /// fixture that doesn't have prod-shaped assets. Schema + link checks
     /// still run.
     #[arg(long = "no-overture-rules", default_value_t = false)]
