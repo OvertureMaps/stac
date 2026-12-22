@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [6.0.3](https://github.com/OvertureMaps/stac/compare/v6.0.2...v6.0.3) - 2026-12-22
+
+### Other
+
+- *(cargo-deps)* bump jsonschema from 0.65.0 to 0.66.1 ([#274](https://github.com/OvertureMaps/stac/pull/274))
+
 ## [6.0.2](https://github.com/OvertureMaps/stac/compare/v6.0.1...v6.0.2) - 2026-12-19
 
 ### Fixed
