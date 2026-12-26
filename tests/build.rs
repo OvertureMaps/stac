@@ -5,7 +5,7 @@
 use std::fs::File;
 use std::path::PathBuf;
 
-use overture_stac::stac::build_single_release;
+use overture_stac::stac::{build_single_release, save_sub_catalog};
 use overture_stac::storage::Bucket;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
@@ -40,6 +40,7 @@ async fn build_single_release_debug_mode() {
 
     // Filesystem assertions on the output tree.
     let release_dir = output.join(TEST_RELEASE);
+    save_sub_catalog(&catalog, "https://example.com/stac", &release_dir).unwrap();
     assert!(
         release_dir.join("manifest.geojson").exists(),
         "manifest.geojson written"
@@ -79,7 +80,6 @@ async fn build_single_release_debug_mode() {
 async fn build_single_release_clamps_out_of_range_wgs84_bbox_across_all_outputs() {
     use arrow_array::{Array, Float64Array, Int64Array, RecordBatch, StructArray};
     use arrow_schema::{DataType, Field, Schema};
-    use overture_stac::stac::save_sub_catalog;
     use parquet::arrow::ArrowWriter;
     use parquet::file::metadata::KeyValue;
     use parquet::file::properties::WriterProperties;
