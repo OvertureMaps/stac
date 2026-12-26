@@ -50,7 +50,7 @@ Each non-empty release catalog advertises its existing `collections.parquet` thr
 }
 ```
 
-The index contains one row per STAC Item, not per Overture feature. Clients can discover it by its relation and media type, then query fragment bounds and asset URLs without fetching every Item JSON. Existing child and Item links remain unchanged. Empty releases do not advertise an index; debug builds index only their sampled Items.
+The index contains one row per STAC Item, not per Overture feature. Each row carries the same `links` as its Item JSON. Clients can discover it by its relation and media type, then query fragment bounds and asset URLs without fetching every Item JSON. Existing child and Item links remain unchanged. Empty releases do not advertise an index; debug builds index only their sampled Items.
 
 For example, find candidate building files around San Francisco with DuckDB. Replace the URL with the index `href` from the chosen release:
 

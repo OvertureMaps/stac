@@ -64,6 +64,9 @@ pub struct ReleaseCatalog {
     pub extra_child_fields: serde_json::Map<String, Value>,
 }
 
+/// Assemble one release, writing its `manifest.geojson` under `output/<release>`.
+/// `collections.parquet` needs the item links, so it is only written once the result is
+/// saved with [`save_sub_catalog`] or [`save_root_catalog`].
 #[allow(clippy::too_many_arguments)]
 pub async fn build_single_release(
     bucket: &Bucket,
@@ -125,21 +128,15 @@ pub async fn build_single_release(
     .await?;
     results.sort_by(|a, b| a.theme_name.cmp(&b.theme_name));
 
-    // Write manifest.geojson + collections.parquet from the assembled items.
     let mut manifest_items = Vec::new();
-    let mut all_items: Vec<Item> = Vec::new();
     for r in &results {
         manifest_items.extend(r.manifest_items.iter().cloned());
-        for (_, _, items, _) in &r.type_collections {
-            all_items.extend(items.iter().cloned());
-        }
     }
     let manifest = json!({"type": "FeatureCollection", "features": manifest_items});
     std::fs::write(
         out_dir.join("manifest.geojson"),
         serde_json::to_vec(&manifest)?,
     )?;
-    write_collections_parquet(&out_dir.join("collections.parquet"), all_items)?;
 
     // Release catalog metadata.
     let mut catalog = Catalog::new(
@@ -438,19 +435,21 @@ fn write_release(
         .title
         .clone()
         .unwrap_or_else(|| release.catalog.id.clone());
+    let mut items = Vec::new();
     for r in &release.bundles {
         let child_dir = dest.join(&r.theme_name);
         std::fs::create_dir_all(&child_dir)?;
         let child_self = format!("{}/{}/catalog.json", strip_last(self_href), r.theme_name);
-        write_theme(
+        items.extend(write_theme(
             r,
             &child_self,
             root_href,
             root_title,
             &child_dir,
             (self_href.to_string(), self_title.clone()),
-        )?;
+        )?);
     }
+    write_collections_parquet(&dest.join("collections.parquet"), items)?;
     // Recurse: nested release catalogs
     for c in &release.sub_children {
         let child_dir = dest.join(&c.catalog.id);
@@ -475,7 +474,7 @@ fn write_theme(
     root_title: &str,
     dest: &Path,
     parent: (String, String),
-) -> Result<()> {
+) -> Result<Vec<Item>> {
     let mut catalog = result.theme_catalog.clone();
     catalog.links.clear();
     catalog.links.push(mk_link(
@@ -513,11 +512,12 @@ fn write_theme(
         .title
         .clone()
         .unwrap_or_else(|| result.theme_name.clone());
+    let mut written = Vec::new();
     for (type_name, collection, items, extra_links) in &result.type_collections {
         let coll_dir = dest.join(type_name);
         std::fs::create_dir_all(&coll_dir)?;
         let coll_href = format!("{}/{}/collection.json", strip_last(self_href), type_name);
-        write_collection(
+        written.extend(write_collection(
             collection,
             items,
             extra_links,
@@ -526,9 +526,9 @@ fn write_theme(
             root_title,
             &coll_dir,
             (self_href.to_string(), theme_title.clone()),
-        )?;
+        )?);
     }
-    Ok(())
+    Ok(written)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -541,7 +541,7 @@ fn write_collection(
     root_title: &str,
     dest: &Path,
     parent: (String, String),
-) -> Result<()> {
+) -> Result<Vec<Item>> {
     let mut coll = collection.clone();
     coll.links.clear();
     coll.links.push(mk_link(
@@ -578,15 +578,16 @@ fn write_collection(
     stac_io::write(dest.join("collection.json"), coll)?;
 
     let type_name = collection.id.clone();
+    let mut written = Vec::with_capacity(items.len());
     for it in items {
         let item_dir = dest.join(&it.id);
         std::fs::create_dir_all(&item_dir)?;
         let item_self = format!("{}/{}/{}.json", strip_last(self_href), it.id, it.id);
-        write_item(
+        written.push(write_item(
             it, &item_self, root_href, root_title, &item_dir, self_href, &type_name,
-        )?;
+        )?);
     }
-    Ok(())
+    Ok(written)
 }
 
 fn write_item(
@@ -597,7 +598,7 @@ fn write_item(
     dest: &Path,
     collection_href: &str,
     collection_id: &str,
-) -> Result<()> {
+) -> Result<Item> {
     let mut it = item.clone();
     it.links.clear();
     it.links.push(mk_link(
@@ -622,8 +623,8 @@ fn write_item(
         .push(mk_link("self", self_href, Some("application/json"), None));
     it.collection = Some(collection_id.to_string());
 
-    stac_io::write(dest.join(format!("{}.json", item.id)), it)?;
-    Ok(())
+    stac_io::write(dest.join(format!("{}.json", item.id)), it.clone())?;
+    Ok(it)
 }
 
 fn mk_link(rel: &str, href: &str, media_type: Option<&str>, title: Option<&str>) -> Link {
@@ -813,11 +814,6 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let mut sub = minimal_release("2026-09-23.0");
         sub.bundles = vec![theme_with_one_item("addresses", "address", "00000")];
-        write_collections_parquet(
-            &tmp.path().join("collections.parquet"),
-            sub.bundles[0].type_collections[0].2.clone(),
-        )
-        .unwrap();
 
         for _ in 0..2 {
             save_sub_catalog(&sub, "https://stac.example.com/nested/stac/", tmp.path()).unwrap();
@@ -848,12 +844,6 @@ mod tests {
         let mut populated = minimal_release("2026-09-23.0");
         populated.bundles = vec![theme_with_one_item("addresses", "address", "00000")];
         let release_dir = tmp.path().join(&populated.catalog.id);
-        std::fs::create_dir_all(&release_dir).unwrap();
-        write_collections_parquet(
-            &release_dir.join("collections.parquet"),
-            populated.bundles[0].type_collections[0].2.clone(),
-        )
-        .unwrap();
 
         let mut empty = minimal_release("2026-10-21.0");
         empty.bundles = vec![theme_with_one_item("addresses", "address", "00000")];
@@ -868,11 +858,57 @@ mod tests {
             find_link(&populated_doc, "index").unwrap()["href"],
             "https://stac.example.com/2026-09-23.0/collections.parquet",
         );
+        assert!(release_dir.join("collections.parquet").is_file());
+        assert!(!tmp.path().join("2026-10-21.0/collections.parquet").exists());
         assert!(find_link(
             &read_catalog_json(&tmp.path().join("2026-10-21.0")),
             "index"
         )
         .is_none());
+    }
+
+    #[test]
+    fn collections_parquet_links_match_item_json() {
+        use arrow_schema::DataType;
+        use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+        use stac::geoparquet::FromGeoparquet;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let mut sub = minimal_release("2026-09-23.0");
+        sub.bundles = vec![
+            theme_with_one_item("addresses", "address", "00000"),
+            theme_with_one_item("buildings", "building", "00000"),
+        ];
+        save_sub_catalog(&sub, "https://stac.example.com", tmp.path()).unwrap();
+        let path = tmp.path().join("collections.parquet");
+
+        let index = ItemCollection::from_geoparquet_bytes(std::fs::read(&path).unwrap()).unwrap();
+        let item_paths = [
+            "addresses/address/00000/00000.json",
+            "buildings/building/00000/00000.json",
+        ];
+        assert_eq!(index.items.len(), item_paths.len());
+        for (row, item_path) in index.items.iter().zip(item_paths) {
+            assert_eq!(
+                serde_json::to_value(&row.links).unwrap(),
+                read_json_file(&tmp.path().join(item_path))["links"],
+                "{item_path}",
+            );
+        }
+
+        let schema = ParquetRecordBatchReaderBuilder::try_new(std::fs::File::open(&path).unwrap())
+            .unwrap()
+            .schema()
+            .clone();
+        let DataType::List(link) = schema.field_with_name("links").unwrap().data_type() else {
+            panic!("links must be a list");
+        };
+        let DataType::Struct(fields) = link.data_type() else {
+            panic!("links must be a list of structs, got {}", link.data_type());
+        };
+        for name in ["href", "rel"] {
+            assert!(fields.find(name).is_some(), "link struct missing {name}");
+        }
     }
 
     #[test]
