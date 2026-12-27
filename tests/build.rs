@@ -236,3 +236,134 @@ async fn build_single_release_clamps_out_of_range_wgs84_bbox_across_all_outputs(
         assert_eq!(vals.value(0), expected, "collections.parquet bbox.{name}");
     }
 }
+
+/// A changelog file as the data platform writes it: a `bbox` column, no `geo` KV.
+/// The second row group is all null.
+fn write_changelog_file(path: &std::path::Path) {
+    use arrow_array::{ArrayRef, Float64Array, RecordBatch, StructArray};
+    use arrow_schema::{DataType, Field};
+    use parquet::arrow::ArrowWriter;
+    use std::sync::Arc;
+
+    let batch = |values: [[Option<f64>; 2]; 4]| {
+        let fields = ["xmin", "xmax", "ymin", "ymax"]
+            .into_iter()
+            .zip(values)
+            .map(|(name, column)| {
+                (
+                    Arc::new(Field::new(name, DataType::Float64, true)),
+                    Arc::new(Float64Array::from(column.to_vec())) as ArrayRef,
+                )
+            })
+            .collect::<Vec<_>>();
+        RecordBatch::try_from_iter([("bbox", Arc::new(StructArray::from(fields)) as ArrayRef)])
+            .unwrap()
+    };
+    let rows = batch([
+        [Some(1.0), Some(3.0)],
+        [Some(2.0), Some(4.0)],
+        [Some(10.0), Some(30.0)],
+        [Some(20.0), Some(40.0)],
+    ]);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut writer =
+        ArrowWriter::try_new(File::create(path).unwrap(), rows.schema(), None).unwrap();
+    writer.write(&rows).unwrap();
+    writer.flush().unwrap();
+    writer.write(&batch([[None, None]; 4])).unwrap();
+    writer.close().unwrap();
+}
+
+#[tokio::test]
+async fn build_single_release_lists_the_changelog_files() {
+    use overture_stac::stac::save_sub_catalog;
+    use serde_json::Value;
+
+    let data_dir = tempfile::tempdir().unwrap();
+    let out_dir = tempfile::tempdir().unwrap();
+    let release = "2026-12-16.0";
+    write_changelog_file(&data_dir.path().join(format!(
+        "changelog/{release}/theme=base/type=water/change_type=added/part-00007-test.parquet"
+    )));
+
+    let bucket = Bucket::from_url(&format!("file://{}", data_dir.path().display())).unwrap();
+    let catalog = build_single_release(
+        &bucket,
+        None,
+        release,
+        "2.1.0",
+        "Test Release",
+        false,
+        2,
+        out_dir.path(),
+    )
+    .await
+    .unwrap();
+    let release_dir = out_dir.path().join(release);
+    save_sub_catalog(&catalog, "https://example.com/stac", &release_dir).unwrap();
+
+    let read = |path: &str| -> Value {
+        serde_json::from_slice(&std::fs::read(release_dir.join(path)).unwrap()).unwrap()
+    };
+    let base = format!("https://example.com/stac/{release}/changelog");
+    let has_link = |doc: &Value, rel: &str, href: &str| {
+        doc["links"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|link| link["rel"] == rel && link["href"] == href)
+    };
+
+    let root = read("catalog.json");
+    assert!(has_link(&root, "child", &format!("{base}/collection.json")));
+
+    let collection = read("changelog/collection.json");
+    assert_eq!(collection["schema:version"], "2.1.0");
+    assert_eq!(
+        collection["extent"]["spatial"]["bbox"],
+        serde_json::json!([[1.0, 10.0, 4.0, 40.0]])
+    );
+    assert_eq!(
+        collection["assets"]["geoparquet-items"]["href"],
+        format!("{base}/items.parquet")
+    );
+    let id = "base-water-added-00007";
+    assert!(has_link(
+        &collection,
+        "item",
+        &format!("{base}/{id}/{id}.json")
+    ));
+
+    let item = read(&format!("changelog/{id}/{id}.json"));
+    assert_eq!(item["bbox"], serde_json::json!([1.0, 10.0, 4.0, 40.0]));
+    assert_eq!(item["collection"], "changelog");
+    assert_eq!(item["properties"]["theme"], "base");
+    assert_eq!(item["properties"]["feature_type"], "water");
+    assert_eq!(item["properties"]["change_type"], "added");
+    assert_eq!(item["properties"]["num_rows"], 4);
+
+    let index = ParquetRecordBatchReaderBuilder::try_new(
+        File::open(release_dir.join("changelog/items.parquet")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(index.metadata().file_metadata().num_rows(), 1);
+    let kv = index
+        .metadata()
+        .file_metadata()
+        .key_value_metadata()
+        .unwrap();
+    for key in ["geo", "stac-geoparquet"] {
+        assert!(kv.iter().any(|kv| kv.key == key), "index lacks {key}");
+    }
+    // No `assets` here: a `file://` data bucket has no cloud hrefs.
+    for column in ["id", "geometry", "bbox", "feature_type"] {
+        assert!(
+            index.schema().column_with_name(column).is_some(),
+            "{column}"
+        );
+    }
+
+    // Clients read collections.parquet rows as data files. With no data in this
+    // release, changelog rows are the only thing that could create it.
+    assert!(!release_dir.join("collections.parquet").exists());
+}

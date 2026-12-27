@@ -12,6 +12,7 @@ use parquet::arrow::async_reader::{MetadataFetch, MetadataSuffixFetch};
 use parquet::arrow::parquet_to_arrow_schema;
 use parquet::errors::{ParquetError, Result as ParquetResult};
 use parquet::file::metadata::{KeyValue, ParquetMetaData, ParquetMetaDataReader};
+use parquet::file::statistics::Statistics;
 use serde_json::Value;
 use std::ops::Range;
 use std::sync::OnceLock;
@@ -95,6 +96,72 @@ pub async fn read_fragment(bucket: &Bucket, key: &str) -> Result<FragmentInfo> {
         column_names,
         geoparquet_version,
     })
+}
+
+/// Like [`read_fragment`] for plain parquet with a `bbox` struct column and no `geo`
+/// metadata (the GERS changelog). The file bbox comes from the row-group statistics.
+/// Returns `None` for a file with no bounded rows.
+pub async fn read_bbox_stats(bucket: &Bucket, key: &str) -> Result<Option<FragmentInfo>> {
+    let meta = read_metadata(bucket, key).await?;
+    let file_meta = meta.file_metadata();
+    let schema = file_meta.schema_descr();
+
+    let mut columns = [0; 4];
+    for (slot, name) in columns.iter_mut().zip(["xmin", "ymin", "xmax", "ymax"]) {
+        let path = format!("bbox.{name}");
+        *slot = schema
+            .columns()
+            .iter()
+            .position(|column| column.path().string() == path)
+            .ok_or_else(|| Error::MissingBbox(key.to_string()))?;
+    }
+
+    let mut bbox = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    for row_group in meta.row_groups() {
+        for (side, &column) in columns.iter().enumerate() {
+            let chunk = row_group.column(column);
+            let (min, max) = match chunk.statistics() {
+                Some(Statistics::Double(s)) => (s.min_opt().copied(), s.max_opt().copied()),
+                Some(Statistics::Float(s)) => (
+                    s.min_opt().map(|v| f64::from(*v)),
+                    s.max_opt().map(|v| f64::from(*v)),
+                ),
+                _ => (None, None),
+            };
+            let value = if side < 2 { min } else { max };
+            let all_null = chunk.statistics().and_then(|s| s.null_count_opt())
+                == Some(row_group.num_rows() as u64);
+            match value {
+                Some(v) if side < 2 => bbox[side] = bbox[side].min(v),
+                Some(v) => bbox[side] = bbox[side].max(v),
+                None if all_null => {}
+                // Skipping the row group would shrink the bbox and hide changes.
+                None => return Err(Error::MissingBbox(key.to_string())),
+            }
+        }
+    }
+    if !bbox.iter().all(|v| v.is_finite()) {
+        return Ok(None);
+    }
+
+    Ok(Some(FragmentInfo {
+        path: key.to_string(),
+        num_rows: file_meta.num_rows(),
+        num_row_groups: meta.num_row_groups() as i64,
+        bbox: clamp_wgs84_bbox(bbox, key),
+        column_names: schema
+            .root_schema()
+            .get_fields()
+            .iter()
+            .map(|field| field.name().to_string())
+            .collect(),
+        geoparquet_version: None,
+    }))
 }
 
 fn clamp_wgs84_bbox(bbox: [f64; 4], key: &str) -> [f64; 4] {

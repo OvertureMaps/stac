@@ -9,6 +9,7 @@
 //! Everything callers commonly need is re-exported at this level.
 
 pub mod catalog;
+pub mod changelog;
 pub mod latest_duckdb;
 pub mod pmtiles;
 pub mod registry;
