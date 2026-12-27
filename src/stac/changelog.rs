@@ -133,6 +133,7 @@ async fn changelog_item(
 ) -> Result<Option<Item>> {
     let path = &entry.file.name;
     let Some(fragment) = read_bbox_stats(bucket, path).await? else {
+        tracing::warn!(path, "changelog file has no bbox, leaving it out");
         return Ok(None);
     };
     let filename = path.rsplit('/').next().unwrap_or(path);
