@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [6.0.4](https://github.com/OvertureMaps/stac/compare/v6.0.3...v6.0.4) - 2026-12-28
+
+### Fixed
+
+- *(stac)* populate links in collections.parquet ([#278](https://github.com/OvertureMaps/stac/pull/278))
+
 ## [6.0.3](https://github.com/OvertureMaps/stac/compare/v6.0.2...v6.0.3) - 2026-12-22
 
 ### Other
