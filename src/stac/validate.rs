@@ -834,14 +834,33 @@ fn all_hrefs(value: &Value) -> Vec<String> {
     out
 }
 
+/// Parquet Item indices: `rel: index` links and `collection-mirror` assets.
 fn parquet_index_hrefs(value: &Value) -> Vec<String> {
-    value
+    let links = value
         .get("links")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|link| link["rel"] == "index" && link["type"] == "application/vnd.apache.parquet")
-        .filter_map(|link| link.get("href").and_then(Value::as_str).map(str::to_string))
+        .filter(|link| link["rel"] == "index");
+    let mirrors = value
+        .get("assets")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|assets| assets.values())
+        .filter(|asset| {
+            asset["roles"]
+                .as_array()
+                .is_some_and(|roles| roles.iter().any(|role| role == "collection-mirror"))
+        });
+    links
+        .chain(mirrors)
+        .filter(|target| target["type"] == "application/vnd.apache.parquet")
+        .filter_map(|target| {
+            target
+                .get("href")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
         .collect()
 }
 
@@ -1244,11 +1263,15 @@ mod tests {
                 {"rel": "index", "href": "https://x/collections.parquet", "type": "application/vnd.apache.parquet"},
                 {"rel": "index", "href": "https://x/index.html", "type": "text/html"},
                 {"rel": "child", "href": "https://x/catalog.json", "type": "application/json"},
-            ]
+            ],
+            "assets": {
+                "items": {"roles": ["collection-mirror"], "href": "https://x/items.parquet", "type": "application/vnd.apache.parquet"},
+                "aws": {"roles": ["data"], "href": "https://x/data.parquet", "type": "application/vnd.apache.parquet"},
+            }
         });
         assert_eq!(
             parquet_index_hrefs(&value),
-            vec!["https://x/collections.parquet"],
+            vec!["https://x/collections.parquet", "https://x/items.parquet"],
         );
     }
 

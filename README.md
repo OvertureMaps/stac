@@ -66,6 +66,22 @@ WHERE collection = 'building'
 
 Read the returned data files and apply feature-level filters to obtain the actual buildings. The index only identifies files whose bounds overlap the requested area.
 
+### GERS changelog
+
+When the data bucket has a changelog for a release, the release catalog links a `changelog` child Collection with one Item per parquet file, carrying `theme`, `feature_type`, `change_type` and the file's bounds. The Collection's `geoparquet-items` asset (role `collection-mirror`) is a stac-geoparquet index of those Items, so a query for one area only needs to open the files that overlap it:
+
+```sql
+SELECT assets.aws.href AS data_href
+FROM read_parquet(
+  'https://stac.overturemaps.org/2026-12-16.0/changelog/items.parquet'
+)
+WHERE theme = 'buildings' AND feature_type = 'building'
+  AND bbox.xmin <= -122.35 AND bbox.xmax >= -122.55
+  AND bbox.ymin <= 37.85 AND bbox.ymax >= 37.70;
+```
+
+The changelog is not listed in the release `collections.parquet` or `manifest.geojson`. Debug builds take three files per change type.
+
 ### Query the latest release with DuckDB
 
 The root `catalog.json` links to `latest.ddb`, a DuckDB database with one view per feature type over the latest release, and embeds the SQL that built it in its `duckdb` field. Either attach the prebuilt file or recreate the views locally:

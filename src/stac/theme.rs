@@ -43,6 +43,144 @@ pub fn type_license(type_name: &str) -> Option<&'static str> {
     }
 }
 
+fn bbox_polygon([xmin, ymin, xmax, ymax]: [f64; 4]) -> Value {
+    json!({
+        "type": "Polygon",
+        "coordinates": [[
+            [xmin, ymin],
+            [xmax, ymin],
+            [xmax, ymax],
+            [xmin, ymax],
+            [xmin, ymin],
+        ]]
+    })
+}
+
+/// An Item whose footprint and row counts come from one parquet file.
+pub(crate) fn fragment_item(
+    id: &str,
+    fragment: &FragmentInfo,
+    release_datetime: DateTime<Utc>,
+) -> Result<Item> {
+    let [xmin, ymin, xmax, ymax] = fragment.bbox;
+    let mut item = Item::new(id);
+    item.geometry = Some(serde_json::from_value(bbox_polygon(fragment.bbox))?);
+    item.bbox = Some(Bbox::new(xmin, ymin, xmax, ymax));
+    let props = &mut item.properties.additional_fields;
+    props.insert("num_rows".into(), json!(fragment.num_rows));
+    props.insert("num_row_groups".into(), json!(fragment.num_row_groups));
+    item.properties.datetime = Some(release_datetime);
+    Ok(item)
+}
+
+/// Add the cloud assets for the parquet file at `rel_path`, and the storage schemes they use.
+pub(crate) fn add_storage_assets(
+    item: &mut Item,
+    bucket: &Bucket,
+    rel_path: &str,
+    size: u64,
+    format_name: &str,
+) {
+    // Storage schemes + cloud-specific assets are derived from the data
+    // bucket URI so a non-prod `--data-uri` produces coherent hrefs. Azure
+    // is a separate mirror only maintained for the prod S3 bucket — emit
+    // it only when we're running against that specific bucket.
+    let s3_bucket = bucket.as_s3();
+    let is_prod_s3 = s3_bucket == Some(PROD_S3_BUCKET);
+    let region = bucket.region.as_str();
+
+    let mut schemes = JsonMap::new();
+    if let Some(bucket_name) = s3_bucket {
+        schemes.insert(
+            "aws".into(),
+            json!({
+                "type": "aws-s3",
+                "platform": "https://{bucket}.s3.{region}.amazonaws.com",
+                "bucket": bucket_name,
+                "region": region,
+                "requester_pays": false,
+            }),
+        );
+    }
+    if is_prod_s3 {
+        schemes.insert(
+            "azure".into(),
+            json!({
+                "type": "ms-azure",
+                "platform": "https://{account}.blob.core.windows.net",
+                "account": PROD_AZURE_ACCOUNT,
+                "requester_pays": false,
+            }),
+        );
+    }
+    if !schemes.is_empty() {
+        item.properties
+            .additional_fields
+            .insert("storage:schemes".into(), Value::Object(schemes));
+        // Only declare the storage/alternate-assets extensions when we're
+        // actually emitting their fields. Declaring them without
+        // `storage:schemes` puts the doc outside the extension's oneOf and
+        // fails strict validators.
+        item.extensions = ITEM_STAC_EXTENSIONS.iter().map(|s| s.to_string()).collect();
+    }
+
+    // Assets — aws for any s3 bucket, azure only for the prod mirror.
+    if let Some(bucket_name) = s3_bucket {
+        let mut aws_asset = stac::Asset::new(format!(
+            "https://{bucket_name}.s3.{region}.amazonaws.com/{rel_path}"
+        ));
+        aws_asset.r#type = Some("application/vnd.apache.parquet".into());
+        aws_asset.title = Some(format!("{format_name} on AWS S3"));
+        aws_asset.description = Some(format!(
+            "Zstd-compressed {format_name} in the {bucket_name} bucket, served over HTTPS."
+        ));
+        aws_asset.roles = vec!["data".into()];
+        aws_asset
+            .additional_fields
+            .insert("storage:refs".into(), json!(["aws"]));
+        aws_asset
+            .additional_fields
+            .insert("file:size".into(), json!(size));
+        aws_asset
+            .additional_fields
+            .insert("alternate:name".into(), json!("HTTPS"));
+        aws_asset.additional_fields.insert(
+            "alternate".into(),
+            json!({
+                "s3": {
+                    "href": format!("s3://{bucket_name}/{rel_path}"),
+                    "alternate:name": "S3",
+                    "description": "Access the files via regular Amazon AWS S3 tooling.",
+                    "roles": ["data"],
+                }
+            }),
+        );
+        item.assets.insert("aws".into(), aws_asset);
+    }
+
+    if is_prod_s3 {
+        let mut azure_asset = stac::Asset::new(format!(
+            "https://{PROD_AZURE_ACCOUNT}.blob.core.windows.net/{rel_path}"
+        ));
+        azure_asset.r#type = Some("application/vnd.apache.parquet".into());
+        azure_asset.title = Some(format!("{format_name} on Azure Blob Storage"));
+        azure_asset.description = Some(format!(
+            "Zstd-compressed {format_name} in the {PROD_AZURE_ACCOUNT} storage account (West US 2), served over HTTPS."
+        ));
+        azure_asset.roles = vec!["data".into()];
+        azure_asset
+            .additional_fields
+            .insert("storage:refs".into(), json!(["azure"]));
+        // Azure is a byte-identical mirror of the AWS bucket, so we reuse the size
+        // from the S3 listing rather than listing Azure separately. If the mirror
+        // ever diverges (re-encoded, partially uploaded), this number will lie.
+        azure_asset
+            .additional_fields
+            .insert("file:size".into(), json!(size));
+        item.assets.insert("azure".into(), azure_asset);
+    }
+}
+
 pub struct ThemeResult {
     pub theme_name: String,
     pub theme_catalog: Catalog,
@@ -205,124 +343,15 @@ async fn process_type(
         let rel_path = fragment.path.clone();
         let item_id = filename.split('-').nth(1).unwrap_or(filename).to_string();
 
-        let geojson_bbox = json!({
-            "type": "Polygon",
-            "coordinates": [[
-                [xmin, ymin],
-                [xmax, ymin],
-                [xmax, ymax],
-                [xmin, ymax],
-                [xmin, ymin],
-            ]]
-        });
-
-        let mut item = Item::new(&item_id);
+        let mut item = fragment_item(&item_id, fragment, release_datetime)?;
         item.collection = Some(type_name.clone());
-        item.geometry = Some(serde_json::from_value(geojson_bbox.clone())?);
-        item.bbox = Some(Bbox::new(xmin, ymin, xmax, ymax));
-
-        // Properties: num_rows, num_row_groups, storage:schemes, datetime.
-        let props = &mut item.properties.additional_fields;
-        props.insert("num_rows".into(), json!(fragment.num_rows));
-        props.insert("num_row_groups".into(), json!(fragment.num_row_groups));
-
-        // Storage schemes + cloud-specific assets are derived from the data
-        // bucket URI so a non-prod `--data-uri` produces coherent hrefs. Azure
-        // is a separate mirror only maintained for the prod S3 bucket — emit
-        // it only when we're running against that specific bucket.
-        let s3_bucket = bucket.as_s3();
-        let is_prod_s3 = s3_bucket == Some(PROD_S3_BUCKET);
-        let region = bucket.region.as_str();
-
-        let mut schemes = JsonMap::new();
-        if let Some(bucket_name) = s3_bucket {
-            schemes.insert(
-                "aws".into(),
-                json!({
-                    "type": "aws-s3",
-                    "platform": "https://{bucket}.s3.{region}.amazonaws.com",
-                    "bucket": bucket_name,
-                    "region": region,
-                    "requester_pays": false,
-                }),
-            );
-        }
-        if is_prod_s3 {
-            schemes.insert(
-                "azure".into(),
-                json!({
-                    "type": "ms-azure",
-                    "platform": "https://{account}.blob.core.windows.net",
-                    "account": PROD_AZURE_ACCOUNT,
-                    "requester_pays": false,
-                }),
-            );
-        }
-        if !schemes.is_empty() {
-            props.insert("storage:schemes".into(), Value::Object(schemes));
-            // Only declare the storage/alternate-assets extensions when we're
-            // actually emitting their fields. Declaring them without
-            // `storage:schemes` puts the doc outside the extension's oneOf and
-            // fails strict validators.
-            item.extensions = ITEM_STAC_EXTENSIONS.iter().map(|s| s.to_string()).collect();
-        }
-        item.properties.datetime = Some(release_datetime);
-
-        // Assets — aws for any s3 bucket, azure only for the prod mirror.
-        if let Some(bucket_name) = s3_bucket {
-            let mut aws_asset = stac::Asset::new(format!(
-                "https://{bucket_name}.s3.{region}.amazonaws.com/{rel_path}"
-            ));
-            aws_asset.r#type = Some("application/vnd.apache.parquet".into());
-            aws_asset.title = Some("GeoParquet on AWS S3".into());
-            aws_asset.description = Some(format!(
-                "Zstd-compressed GeoParquet in the {bucket_name} bucket, served over HTTPS."
-            ));
-            aws_asset.roles = vec!["data".into()];
-            aws_asset
-                .additional_fields
-                .insert("storage:refs".into(), json!(["aws"]));
-            aws_asset
-                .additional_fields
-                .insert("file:size".into(), json!(full_keys[*idx].size));
-            aws_asset
-                .additional_fields
-                .insert("alternate:name".into(), json!("HTTPS"));
-            aws_asset.additional_fields.insert(
-                "alternate".into(),
-                json!({
-                    "s3": {
-                        "href": format!("s3://{bucket_name}/{}", fragment.path),
-                        "alternate:name": "S3",
-                        "description": "Access the files via regular Amazon AWS S3 tooling.",
-                        "roles": ["data"],
-                    }
-                }),
-            );
-            item.assets.insert("aws".into(), aws_asset);
-        }
-
-        if is_prod_s3 {
-            let mut azure_asset = stac::Asset::new(format!(
-                "https://{PROD_AZURE_ACCOUNT}.blob.core.windows.net/{rel_path}"
-            ));
-            azure_asset.r#type = Some("application/vnd.apache.parquet".into());
-            azure_asset.title = Some("GeoParquet on Azure Blob Storage".into());
-            azure_asset.description = Some(format!(
-                "Zstd-compressed GeoParquet in the {PROD_AZURE_ACCOUNT} storage account (West US 2), served over HTTPS."
-            ));
-            azure_asset.roles = vec!["data".into()];
-            azure_asset
-                .additional_fields
-                .insert("storage:refs".into(), json!(["azure"]));
-            // Azure is a byte-identical mirror of the AWS bucket, so we reuse the size
-            // from the S3 listing rather than listing Azure separately. If the mirror
-            // ever diverges (re-encoded, partially uploaded), this number will lie.
-            azure_asset
-                .additional_fields
-                .insert("file:size".into(), json!(full_keys[*idx].size));
-            item.assets.insert("azure".into(), azure_asset);
-        }
+        add_storage_assets(
+            &mut item,
+            bucket,
+            &rel_path,
+            full_keys[*idx].size,
+            "GeoParquet",
+        );
 
         manifest_items.push(json!({
             "type": "Feature",
@@ -330,7 +359,7 @@ async fn process_type(
                 "ovt_type": type_name,
                 "rel_path": rel_path,
             },
-            "geometry": geojson_bbox,
+            "geometry": bbox_polygon(fragment.bbox),
             "bbox": [xmin, ymin, xmax, ymax],
         }));
 

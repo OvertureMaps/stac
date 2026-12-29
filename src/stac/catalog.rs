@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
+use crate::stac::changelog::{build_changelog, Changelog, CHANGELOG_ID};
 use crate::stac::root::{
     ROOT_CATALOG_ICON_CDN_HREF, ROOT_CATALOG_ICON_HREF, ROOT_CATALOG_ICON_MEDIA_TYPE,
     ROOT_CATALOG_TITLE,
@@ -25,6 +26,10 @@ use crate::stac::theme::{process_theme, ThemeResult};
 use crate::stac::{pmtiles, registry};
 use crate::storage::{list_top_level, Bucket};
 use crate::{Error, Result, ResultExt};
+
+/// stac-geoparquet index of the changelog Items. Not `{release}/changelog.parquet`:
+/// old overturemaps-py probes that path and would read it as feature changes.
+const CHANGELOG_INDEX: &str = "items.parquet";
 
 pub async fn list_release_ids(bucket: &Bucket, prefix: &str) -> Result<Vec<String>> {
     let mut ids = list_top_level(bucket, prefix).await?;
@@ -62,6 +67,8 @@ pub struct ReleaseCatalog {
     /// Extra fields to render on this catalog's own `rel: child` link when it's nested
     /// under a parent (e.g. `latest: true` on the newest release).
     pub extra_child_fields: serde_json::Map<String, Value>,
+    /// The release's GERS changelog, saved as a child Collection next to the themes.
+    pub changelog: Option<Changelog>,
 }
 
 /// Assemble one release, writing its `manifest.geojson` under `output/<release>`.
@@ -138,6 +145,9 @@ pub async fn build_single_release(
         serde_json::to_vec(&manifest)?,
     )?;
 
+    // Kept out of collections.parquet and the manifest: clients read those as data.
+    let changelog = build_changelog(bucket, release, schema, debug, release_dt).await?;
+
     // Release catalog metadata.
     let mut catalog = Catalog::new(
         release,
@@ -166,6 +176,7 @@ pub async fn build_single_release(
         neighbor_links: Vec::new(),
         sub_children: Vec::new(),
         extra_child_fields: serde_json::Map::new(),
+        changelog,
     })
 }
 
@@ -396,6 +407,14 @@ fn write_release(
             Some(&title),
         ));
     }
+    if release.changelog.is_some() {
+        catalog.links.push(mk_link(
+            "child",
+            &format!("{}/{CHANGELOG_ID}/collection.json", strip_last(self_href)),
+            Some("application/json"),
+            Some("GERS changelog"),
+        ));
+    }
     for c in &release.sub_children {
         let href = format!("{}/{}/catalog.json", strip_last(self_href), c.catalog.id);
         let title = c
@@ -450,6 +469,16 @@ fn write_release(
         )?);
     }
     write_collections_parquet(&dest.join("collections.parquet"), items)?;
+    if let Some(changelog) = &release.changelog {
+        write_changelog(
+            changelog,
+            &format!("{}/{CHANGELOG_ID}/collection.json", strip_last(self_href)),
+            root_href,
+            root_title,
+            &dest.join(CHANGELOG_ID),
+            (self_href.to_string(), self_title.clone()),
+        )?;
+    }
     // Recurse: nested release catalogs
     for c in &release.sub_children {
         let child_dir = dest.join(&c.catalog.id);
@@ -590,6 +619,45 @@ fn write_collection(
     Ok(written)
 }
 
+/// Write the changelog Collection, its Items and the stac-geoparquet index of them.
+fn write_changelog(
+    changelog: &Changelog,
+    self_href: &str,
+    root_href: &str,
+    root_title: &str,
+    dest: &Path,
+    parent: (String, String),
+) -> Result<()> {
+    std::fs::create_dir_all(dest)?;
+    let base = strip_last(self_href);
+
+    let mut collection = changelog.collection.clone();
+    let mut index = stac::Asset::new(format!("{base}/{CHANGELOG_INDEX}"));
+    index.r#type = Some("application/vnd.apache.parquet".into());
+    index.title = Some("STAC Item index (GeoParquet)".into());
+    index.roles = vec!["collection-mirror".into()];
+    collection.assets.insert("geoparquet-items".into(), index);
+
+    let license = mk_link(
+        "license",
+        "https://docs.overturemaps.org/attribution/",
+        Some("text/html"),
+        Some("Overture attribution and licensing"),
+    );
+    let items = write_collection(
+        &collection,
+        &changelog.items,
+        &[license],
+        self_href,
+        root_href,
+        root_title,
+        dest,
+        parent,
+    )?;
+
+    write_collections_parquet(&dest.join(CHANGELOG_INDEX), items)
+}
+
 fn write_item(
     item: &Item,
     self_href: &str,
@@ -708,6 +776,7 @@ pub async fn build_top_catalog(
         neighbor_links: Vec::new(),
         sub_children: children,
         extra_child_fields: serde_json::Map::new(),
+        changelog: None,
     })
 }
 
@@ -755,6 +824,7 @@ mod tests {
             neighbor_links: Vec::new(),
             sub_children: Vec::new(),
             extra_child_fields: serde_json::Map::new(),
+            changelog: None,
         }
     }
 

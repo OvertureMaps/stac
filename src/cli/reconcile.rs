@@ -514,6 +514,15 @@ where
             let theme = get_json(catalog_bucket, &theme_key)
                 .await
                 .with_context(|| format!("reading {theme_key} for schema metadata check"))?;
+            // The changelog is a Collection sitting directly under the release.
+            if theme.get("type").and_then(Value::as_str) == Some("Collection") {
+                let mut updated = theme.clone();
+                stamp_schema_version(&mut updated, &schema, false)?;
+                if updated != theme {
+                    documents.push((theme_key, updated));
+                }
+                continue;
+            }
             for collection_key in schema_child_keys(&theme, base, id) {
                 let collection = get_json(catalog_bucket, &collection_key)
                     .await
@@ -786,10 +795,18 @@ mod tests {
             json!({
                 "id": release,
                 "links": [
-                    {"rel": "child", "href": format!("https://stac.example.com/{release}/addresses/catalog.json")}
+                    {"rel": "child", "href": format!("https://stac.example.com/{release}/addresses/catalog.json")},
+                    {"rel": "child", "href": format!("https://stac.example.com/{release}/changelog/collection.json")}
                 ]
             }),
         );
+        let changelog = dir.join(release).join("changelog/collection.json");
+        std::fs::create_dir_all(changelog.parent().unwrap()).unwrap();
+        std::fs::write(
+            &changelog,
+            json!({"type": "Collection", "links": []}).to_string(),
+        )
+        .unwrap();
         let theme_dir = dir.join(release).join("addresses");
         std::fs::create_dir_all(theme_dir.join("address")).unwrap();
         std::fs::write(theme_dir.join("catalog.json"), json!({
@@ -816,8 +833,10 @@ mod tests {
             .unwrap();
         apply_schema_repairs(&bucket, repairs).await.unwrap();
         assert_eq!(read_catalog(dir, release)["schema:version"], "2.0.0");
-        let updated: Value = serde_json::from_slice(&std::fs::read(collection).unwrap()).unwrap();
-        assert_eq!(updated["schema:version"], "2.0.0");
+        for path in [collection, changelog] {
+            let updated: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            assert_eq!(updated["schema:version"], "2.0.0");
+        }
     }
 
     #[test]
