@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [7.0.0](https://github.com/OvertureMaps/stac/compare/v6.0.4...v7.0.0) - 2026-12-29
+
+### Added
+
+- *(stac)* add the GERS changelog to each release
+
+### Fixed
+
+- *(stac)* warn when a changelog file has no bbox
+
+### Other
+
+- Merge remote-tracking branch 'origin/main' into jjcfrancisco-changelog-in-stac-investigation
+
 ## [6.0.4](https://github.com/OvertureMaps/stac/compare/v6.0.3...v6.0.4) - 2026-12-28
 
 ### Fixed
