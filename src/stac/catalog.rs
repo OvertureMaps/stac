@@ -579,13 +579,16 @@ fn write_collection(
         Some("application/json"),
         Some(root_title),
     ));
-    if let Some(link) = coll
-        .additional_fields
-        .get("schema:version")
-        .and_then(Value::as_str)
-        .and_then(schema_definition_link)
-    {
-        coll.links.push(link);
+    // The schema definition describes features, not changelog rows.
+    if collection.id != CHANGELOG_ID {
+        if let Some(link) = coll
+            .additional_fields
+            .get("schema:version")
+            .and_then(Value::as_str)
+            .and_then(schema_definition_link)
+        {
+            coll.links.push(link);
+        }
     }
     for l in extra_links {
         coll.links.push(l.clone());
@@ -635,6 +638,11 @@ fn write_changelog(
     let mut index = stac::Asset::new(format!("{base}/{CHANGELOG_INDEX}"));
     index.r#type = Some("application/vnd.apache.parquet".into());
     index.title = Some("STAC Item index (GeoParquet)".into());
+    index.description = Some(
+        "Index of the changelog Items, with one Item per parquet file. Files are split by theme, \
+         feature_type, change_type and area."
+            .into(),
+    );
     index.roles = vec!["collection-mirror".into()];
     collection.assets.insert("geoparquet-items".into(), index);
 
