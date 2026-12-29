@@ -2,7 +2,7 @@
 name = "overture-stac"
 version = "7.0.0"
 edition = "2021"
-rust-version = "1.89"
+rust-version = "1.90"
 authors = ["Francisco Jiménez <jjcfrank@gmail.com>"]
 description = "Overture Maps STAC catalog generator — CLI and library for building, validating, and reconciling STAC catalogs against the Overture data bucket"
 license = "MIT"
