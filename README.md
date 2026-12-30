@@ -2,104 +2,112 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Publish Release](https://github.com/OvertureMaps/stac/actions/workflows/publish-release.yaml/badge.svg)](https://github.com/OvertureMaps/stac/actions/workflows/publish-release.yaml)
+[![crates.io](https://img.shields.io/crates/v/overture-stac.svg)](https://crates.io/crates/overture-stac)
+[![docs.rs](https://img.shields.io/docsrs/overture-stac)](https://docs.rs/overture-stac)
 
-`overture-stac` generates, validates, and reconciles the STAC catalog for public [Overture Maps](https://overturemaps.org) releases. It ships as a Rust CLI.
+`overture-stac` builds, validates and reconciles the [STAC](https://stacspec.org) catalog for public [Overture Maps](https://overturemaps.org) releases, published at [stac.overturemaps.org](https://stac.overturemaps.org/catalog.json).
 
-- [`docs/architecture.md`](./docs/architecture.md) — how the production catalog gets built and published.
+It is one Rust crate with two parts:
+
+- **CLI** (`overture-stac`): what the production workflows run. Start here.
+- **Library** (`overture_stac`): for any custom Rust code that builds, updates or validates Overture STAC catalogs.
 
 **[Browse the catalog](https://radiantearth.github.io/stac-browser/#/external/stac.overturemaps.org/catalog.json?.language=en)**
 
-## Build
+## Using the catalog
+
+To query the published catalog rather than build it, see [`docs/using-the-catalog.md`](https://github.com/OvertureMaps/stac/blob/main/docs/using-the-catalog.md). It covers the per-release item index (`collections.parquet`), the GERS changelog (`changelog/items.parquet`) and the `latest.ddb` DuckDB database.
+
+## Install
+
+Requires Rust 1.90 or newer.
+
+```bash
+cargo install overture-stac
+```
+
+Or build from source:
 
 ```bash
 cargo build --release
 ```
 
-## Usage
+> **Note:** The old Python package ([1.4.0](https://pypi.org/project/overture-stac/1.4.0/) on PyPI) is retired. Its `gen-stac` command maps to `overture-stac build`.
 
-Five subcommands (`overture-stac --help` for full listings):
+## CLI
 
-- `build` — walk the data bucket and write a full STAC catalog to disk. Defaults to all current releases. `--generate-latest-ddb` also writes and links `latest.ddb` (needs the DuckDB CLI); PR staging previews use it.
-- `list-releases` — print release IDs the data bucket currently exposes, newest first.
-- `reconcile` — compare the live catalog against the data bucket and report drift. `--apply` writes the fix; add `--generate-latest-ddb` to also publish `latest.ddb` (needs the DuckDB CLI).
-- `refresh-root` — recompute derived root state (the `latest` flag). With `--generate-latest-ddb`, also republish `latest.ddb`, its root link and the root `duckdb` SQL when `latest` changes; this needs the DuckDB CLI on `PATH` (or `DUCKDB_BIN`) and is checked up front. Without the flag, a changed `latest` removes the `latest.ddb` link and the `duckdb` SQL.
-- `validate` — run JSON-schema + link-integrity + Overture-specific checks against a built catalog (local dir, remote URL, or object-store URI).
+| Command | What it does |
+| --- | --- |
+| `list-releases` | List release IDs in the data bucket, newest first. |
+| `build` | Write a STAC catalog to disk for all releases, or one with `--release-version`. |
+| `validate` | Check a local directory, `--url` or `--catalog-uri` against schema, link and Overture rules. |
+| `reconcile` | Diff a live catalog against the data bucket (releases and schema metadata). Pass `--apply` to write fixes. |
+| `refresh-root` | Recompute `latest` on a live root `catalog.json` and update `latest.ddb` when `--generate-latest-ddb` is set. |
 
-Typical single-release build:
+Common local commands:
 
 ```bash
-cargo run --release -- build \
-  --release-version 2026-07-22.0 \
-  --schema-version 1.18.0 \
-  --output ./public_releases \
-  --concurrency 6
+# List available releases
+overture-stac list-releases
+
+# Build one release (add --debug for a fast sample of up to 3 files per type)
+overture-stac build --release-version 2026-12-16.0 --output ./public_releases
+
+# Validate the built release or the live catalog
+overture-stac validate ./public_releases/2026-12-16.0
+overture-stac validate --url https://stac.overturemaps.org/catalog.json
 ```
 
-Pass `--debug` for a fast run (a few fragments per type). The `build` subcommand reads from the Overture public bucket over `object_store`, which supports `s3://`, `gs://`, `az://`, and `http(s)://` URIs. The CLI defaults to Overture's S3 location, but the underlying core is cloud-agnostic.
+The CLI reads Overture's public S3 bucket by default without AWS credentials. Pass `--data-uri` to read another bucket over `s3://`, `gs://`, `az://`, `file://` or `http(s)://`.
 
-### Item index
+See [`docs/cli.md`](https://github.com/OvertureMaps/stac/blob/main/docs/cli.md) for every subcommand flag and default, and [`docs/architecture.md`](https://github.com/OvertureMaps/stac/blob/main/docs/architecture.md) for how production publishing runs `reconcile` and `refresh-root`.
 
-Each non-empty release catalog advertises its existing `collections.parquet` through a `rel: "index"` link:
+## Library
 
-```json
-{
-  "rel": "index",
-  "href": "https://stac.overturemaps.org/2026-10-21.0/collections.parquet",
-  "type": "application/vnd.apache.parquet",
-  "title": "STAC Item index (GeoParquet)"
+The same crate exposes the building blocks as `overture_stac`:
+
+- `overture_stac::stac`: build release catalogs and changelogs, write them to disk, update the root catalog and validate the result.
+- `overture_stac::storage`: read buckets (`Bucket`), Parquet footers and the release calendar.
+
+Build and save one release:
+
+```rust,no_run
+use std::path::Path;
+
+use overture_stac::{stac, storage};
+
+#[tokio::main]
+async fn main() -> overture_stac::Result<()> {
+    let bucket = storage::Bucket::from_url("s3://overturemaps-us-west-2")?;
+    let release = stac::list_release_ids(&bucket, "release").await?.remove(0);
+    let schema = match storage::resolve_schema_version_from_parquet(&bucket, &release).await? {
+        Some(v) => v,
+        None => storage::resolve_schema_version_from_calendar(&release)
+            .await?
+            .unwrap_or_default(),
+    };
+
+    let output = Path::new("public_releases");
+    let catalog = stac::build_single_release(
+        &bucket,
+        None,  // extras bucket with PMTiles
+        &release,
+        &schema,
+        &format!("{release} Overture Release"),
+        true,  // debug: sample a few fragments per type
+        8,     // concurrency
+        output,
+    )
+    .await?;
+
+    stac::save_sub_catalog(&catalog, "https://example.com", &output.join(&release))
 }
 ```
 
-The index contains one row per STAC Item, not per Overture feature. Each row carries the same `links` as its Item JSON. Clients can discover it by its relation and media type, then query fragment bounds and asset URLs without fetching every Item JSON. Existing child and Item links remain unchanged. Empty releases do not advertise an index; debug builds index only their sampled Items.
+`build_single_release` reads the bucket and writes `manifest.geojson`. `save_sub_catalog` writes the STAC JSON files, `collections.parquet` and any `changelog` files.
 
-For example, find candidate building files around San Francisco with DuckDB. Replace the URL with the index `href` from the chosen release:
-
-```sql
-SELECT assets.aws.href AS data_href
-FROM read_parquet(
-  'https://stac.overturemaps.org/2026-10-21.0/collections.parquet'
-)
-WHERE collection = 'building'
-  AND bbox.xmin <= -122.35 AND bbox.xmax >= -122.55
-  AND bbox.ymin <= 37.85 AND bbox.ymax >= 37.70;
-```
-
-Read the returned data files and apply feature-level filters to obtain the actual buildings. The index only identifies files whose bounds overlap the requested area.
-
-### GERS changelog
-
-When the data bucket has a changelog for a release, the release catalog links a `changelog` child Collection with one Item per parquet file, carrying `theme`, `feature_type`, `change_type` and the file's bounds. The Collection's `geoparquet-items` asset (role `collection-mirror`) is a stac-geoparquet index of those Items, so a query for one area only needs to open the files that overlap it:
-
-```sql
-SELECT assets.aws.href AS data_href
-FROM read_parquet(
-  'https://stac.overturemaps.org/2026-12-16.0/changelog/items.parquet'
-)
-WHERE theme = 'buildings' AND feature_type = 'building'
-  AND bbox.xmin <= -122.35 AND bbox.xmax >= -122.55
-  AND bbox.ymin <= 37.85 AND bbox.ymax >= 37.70;
-```
-
-The changelog is not listed in the release `collections.parquet` or `manifest.geojson`. Debug builds take three files per change type.
-
-### Query the latest release with DuckDB
-
-The root `catalog.json` links to `latest.ddb`, a DuckDB database with one view per feature type over the latest release, and embeds the SQL that built it in its `duckdb` field. Either attach the prebuilt file or recreate the views locally:
-
-```bash
-curl -s https://stac.overturemaps.org/catalog.json | jq -r .duckdb | duckdb overture.db
-duckdb overture.db -c "LOAD spatial; SELECT count(*) FROM place"
-```
-
-`just duckdb` runs the first command for you.
-
-## Migrating from [1.4.0](https://pypi.org/project/overture-stac/1.4.0/)
-
-`overture-stac` 2.x replaced the pure-Python [1.4.0](https://pypi.org/project/overture-stac/1.4.0/) release with a Rust core plus thin Python bindings; those bindings have since been retired in favor of the Rust CLI/crate only. The [1.4.0](https://pypi.org/project/overture-stac/1.4.0/) API is not preserved. The old entry points map as follows:
-
-- `gen-stac` is replaced by the `overture-stac` CLI, distributed through the Rust crate: `cargo install overture-stac`.
-- The `OvertureRelease` class is replaced by the CLI's `build`, `validate`, and `list-releases` subcommands.
+The CLI ties the remaining steps together, such as writing the root `catalog.json` across releases. With the library you wire them yourself. The API follows what the CLI needs and can change between versions, so pin the version you depend on. See [docs.rs](https://docs.rs/overture-stac) for the full reference.
 
 ## Development
 
-A [`justfile`](./justfile) collects the common commands. Install [just](https://github.com/casey/just) with `brew install just` and run `just` to see recipes. `just check` runs `cargo fmt --check`, `cargo clippy`, and `cargo test`, the same checks CI would run.
+A [`justfile`](https://github.com/OvertureMaps/stac/blob/main/justfile) collects the common commands. Install [just](https://github.com/casey/just) with `brew install just` and run `just` to list recipes. `just check` runs `cargo fmt --check` and `cargo test`, and `just lint` runs `cargo clippy`.
