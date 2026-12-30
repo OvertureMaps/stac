@@ -43,6 +43,10 @@ zizmor:
 # Run format check and tests. Stops on the first failure.
 check: fmt-check test
 
+# Regenerate docs/cli.md from the clap definitions in src/cli/.
+cli-docs:
+    UPDATE_CLI_DOCS=1 cargo test --bin overture-stac cli_docs_are_up_to_date
+
 # Generate a STAC catalog locally. Defaults to --debug mode (a few fragments per type);
 # pass mode=full for the full catalog. Builds the latest release by default (discovered
 # from stac.overturemaps.org/catalog.json); pass release=YYYY-MM-DD.N to override.

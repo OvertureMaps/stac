@@ -29,18 +29,18 @@ pub(crate) const PROD_CATALOG_URI: &str = "s3://overturemaps-extras-us-west-2/st
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
-    /// Build a STAC catalog.
+    /// Build a STAC catalog on disk from a data bucket.
     Build(BuildArgs),
     /// List release IDs currently in the data bucket, newest first.
     ListReleases(ListReleasesArgs),
     /// Compare the live STAC catalog against the data bucket and report drift.
-    /// Read-only; exits non-zero when the catalog is out of sync.
+    /// Exits non-zero when out of sync unless `--apply` writes the fixes.
     Reconcile(ReconcileArgs),
-    /// Recompute derived state on the live root catalog (currently the `latest`
-    /// flag on child links) and write it back if changed. Idempotent.
+    /// Recompute derived state on the live root catalog (the `latest` flag on
+    /// child links) and write it back if changed. Idempotent.
     RefreshRoot(RefreshRootArgs),
-    /// Validate a built STAC catalog on disk (JSON schema, link integrity,
-    /// Overture-specific rules). Exits non-zero on any failure.
+    /// Validate a STAC catalog (local dir, `--url` or `--catalog-uri`) against
+    /// JSON Schema, link integrity and Overture rules. Exits non-zero on any failure.
     Validate(ValidateArgs),
 }
 

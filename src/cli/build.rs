@@ -32,7 +32,7 @@ pub struct BuildArgs {
     #[arg(long = "extras-uri", default_value = PROD_EXTRAS_URI)]
     extras_uri: String,
 
-    /// Sample mode — only 1 item per collection.
+    /// Sample mode: up to 3 items per collection and per changelog partition.
     #[arg(long, default_value_t = false)]
     debug: bool,
 
@@ -40,11 +40,11 @@ pub struct BuildArgs {
     #[arg(long)]
     concurrency: Option<usize>,
 
-    /// Release version to generate STAC for (e.g. 2026-05-20.0). When omitted, all releases are processed.
+    /// Release version to generate STAC for (e.g. 2026-12-16.0). When omitted, all releases are processed.
     #[arg(long = "release-version")]
     release_version: Option<String>,
 
-    /// Schema version for the release (e.g. 1.17.0). Optional; when omitted, resolved from parquet metadata (once stamped) or the Overture release calendar. Left null when neither matches.
+    /// Schema version for the release (e.g. 2.0.0). When omitted, resolved from Parquet metadata or the Overture release calendar, and left null if neither matches.
     #[arg(long = "schema-version")]
     schema_version: Option<String>,
 
