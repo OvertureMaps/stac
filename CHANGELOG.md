@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [7.0.2](https://github.com/OvertureMaps/stac/compare/v7.0.1...v7.0.2) - 2026-12-30
+
+### Fixed
+
+- *(deps)* raise MSRV to 1.90 for stac 0.17.8
+
+### Other
+
+- Merge pull request #287 from OvertureMaps/release-plz-2026-12-29T11-56-15Z
+- Merge main into dependency update
+- *(cargo-deps)* bump the minor-patch group across 1 directory with 4 updates
+
 ## [7.0.1](https://github.com/OvertureMaps/stac/compare/v7.0.0...v7.0.1) - 2026-12-29
 
 ### Other
