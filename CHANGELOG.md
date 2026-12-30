@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [7.0.3](https://github.com/OvertureMaps/stac/compare/v7.0.2...v7.0.3) - 2026-12-30
+
+### Fixed
+
+- *(stac)* drop feature schema link from changelog collection
+
 ## [7.0.2](https://github.com/OvertureMaps/stac/compare/v7.0.1...v7.0.2) - 2026-12-30
 
 ### Fixed
