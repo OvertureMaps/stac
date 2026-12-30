@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
+use overture_stac::stac::changelog::CHANGELOG_ID;
 use overture_stac::stac::registry;
 use overture_stac::stac::{add_child_link, build_empty_root, remove_child_link};
 use overture_stac::stac::{
@@ -593,7 +594,10 @@ fn stamp_schema_version(doc: &mut serde_json::Value, schema: &str, release: bool
     if release {
         obj.insert("schema:tag".into(), json!(schema_tag_url(schema)));
     }
-    let definition = schema_definition_url(schema);
+    // The schema definition describes features, so the changelog gets no link to it.
+    let definition = (obj.get("id").and_then(Value::as_str) != Some(CHANGELOG_ID))
+        .then(|| schema_definition_url(schema))
+        .flatten();
     if definition.is_none() && !obj.contains_key("links") {
         return Ok(());
     }
@@ -804,7 +808,7 @@ mod tests {
         std::fs::create_dir_all(changelog.parent().unwrap()).unwrap();
         std::fs::write(
             &changelog,
-            json!({"type": "Collection", "links": []}).to_string(),
+            json!({"type": "Collection", "id": "changelog", "links": []}).to_string(),
         )
         .unwrap();
         let theme_dir = dir.join(release).join("addresses");
@@ -833,10 +837,31 @@ mod tests {
             .unwrap();
         apply_schema_repairs(&bucket, repairs).await.unwrap();
         assert_eq!(read_catalog(dir, release)["schema:version"], "2.0.0");
-        for path in [collection, changelog] {
-            let updated: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-            assert_eq!(updated["schema:version"], "2.0.0");
-        }
+        let read =
+            |path| -> Value { serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap() };
+        let collection = read(collection);
+        assert_eq!(collection["schema:version"], "2.0.0");
+        assert_eq!(collection["links"][0]["rel"], "describedby");
+        let mut stale = read(changelog.clone());
+        assert_eq!(stale["links"], json!([]));
+
+        // An already-stamped changelog is still repaired for the link alone.
+        stale["links"] = json!([{
+            "rel": "describedby",
+            "href": "https://github.com/OvertureMaps/schema/releases/download/overture-schema-v2.0.0/overture-schema.json",
+        }]);
+        std::fs::write(&changelog, stale.to_string()).unwrap();
+        let repairs = find_schema_repairs(&bucket, &ids, "https://stac.example.com", stub_resolver)
+            .await
+            .unwrap();
+        apply_schema_repairs(&bucket, repairs).await.unwrap();
+        let repaired = read(changelog);
+        assert_eq!(repaired["schema:version"], "2.0.0");
+        assert_eq!(repaired["links"], json!([]));
+        let again = find_schema_repairs(&bucket, &ids, "https://stac.example.com", stub_resolver)
+            .await
+            .unwrap();
+        assert!(again.is_empty());
     }
 
     #[test]

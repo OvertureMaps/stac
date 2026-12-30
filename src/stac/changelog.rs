@@ -5,6 +5,8 @@
 //! The files hold a `bbox` column but no `geo` metadata, so each Item footprint comes
 //! from the parquet row-group statistics.
 
+use std::collections::BTreeSet;
+
 use chrono::{DateTime, Utc};
 use futures::stream::{StreamExt, TryStreamExt};
 use serde_json::{json, Map as JsonMap};
@@ -73,6 +75,18 @@ pub async fn build_changelog(
         },
         additional_fields: JsonMap::new(),
     };
+    collection.summaries = Some(
+        ["theme", "feature_type", "change_type"]
+            .into_iter()
+            .map(|key| {
+                let values: BTreeSet<&str> = items
+                    .iter()
+                    .filter_map(|item| item.properties.additional_fields.get(key)?.as_str())
+                    .collect();
+                (key.to_string(), json!(values))
+            })
+            .collect(),
+    );
     if !schema_version.is_empty() {
         collection
             .additional_fields

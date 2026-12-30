@@ -282,9 +282,15 @@ async fn build_single_release_lists_the_changelog_files() {
     let data_dir = tempfile::tempdir().unwrap();
     let out_dir = tempfile::tempdir().unwrap();
     let release = "2026-12-16.0";
-    write_changelog_file(&data_dir.path().join(format!(
-        "changelog/{release}/theme=base/type=water/change_type=added/part-00007-test.parquet"
-    )));
+    for partition in [
+        "theme=base/type=water/change_type=added",
+        "theme=base/type=water/change_type=removed",
+        "theme=addresses/type=address/change_type=added",
+    ] {
+        write_changelog_file(&data_dir.path().join(format!(
+            "changelog/{release}/{partition}/part-00007-test.parquet"
+        )));
+    }
 
     let bucket = Bucket::from_url(&format!("file://{}", data_dir.path().display())).unwrap();
     let catalog = build_single_release(
@@ -327,6 +333,24 @@ async fn build_single_release_lists_the_changelog_files() {
         collection["assets"]["geoparquet-items"]["href"],
         format!("{base}/items.parquet")
     );
+    let description = collection["assets"]["geoparquet-items"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(description.contains("one Item per parquet file"));
+    assert!(description.contains("change_type and area"));
+    assert_eq!(
+        collection["summaries"],
+        serde_json::json!({
+            "theme": ["addresses", "base"],
+            "feature_type": ["address", "water"],
+            "change_type": ["added", "removed"],
+        })
+    );
+    assert!(!collection["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|link| link["rel"] == "describedby"));
     let id = "base-water-added-00007";
     assert!(has_link(
         &collection,
@@ -346,7 +370,7 @@ async fn build_single_release_lists_the_changelog_files() {
         File::open(release_dir.join("changelog/items.parquet")).unwrap(),
     )
     .unwrap();
-    assert_eq!(index.metadata().file_metadata().num_rows(), 1);
+    assert_eq!(index.metadata().file_metadata().num_rows(), 3);
     let kv = index
         .metadata()
         .file_metadata()
@@ -366,9 +390,10 @@ async fn build_single_release_lists_the_changelog_files() {
         std::fs::read(release_dir.join("changelog/items.parquet")).unwrap(),
     )
     .unwrap();
-    assert_eq!(indexed.items.len(), 1);
+    assert_eq!(indexed.items.len(), 3);
+    let indexed_item = indexed.items.iter().find(|item| item.id == id).unwrap();
     assert_eq!(
-        serde_json::to_value(&indexed.items[0].links).unwrap(),
+        serde_json::to_value(&indexed_item.links).unwrap(),
         item["links"]
     );
 
